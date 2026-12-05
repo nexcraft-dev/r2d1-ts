@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { DocumentNotFoundError, StoredDocument, defineSchema } from '../dist/index.js';
 import { D1IndexStore } from '../dist/storage/d1.js';
@@ -79,4 +80,61 @@ export function sqlite() {
     },
   };
   return { db, statements, transport, indexes: new D1IndexStore(transport) };
+}
+
+/**
+ * Fake R2 store with etag (MD5 of the content, as R2 does) and revision metadata.
+ * The condition check and the write run in one synchronous block, like R2's atomic write.
+ * A plain `put` drops the revision, as an R2 `put` without custom metadata does.
+ */
+export class VersionedMemoryDocuments extends MemoryDocuments {
+  revs = new Map();
+  conditionalCalls = 0;
+  /** Optional async hook that runs before each conditional write to force interleavings. */
+  beforeConditional;
+  static etag(document) {
+    return createHash('md5').update(document.content()).digest('hex');
+  }
+  #name(key) {
+    return `${key.collection}/${key.id}`;
+  }
+  async put(key, document) {
+    await super.put(key, document);
+    this.revs.delete(this.#name(key));
+  }
+  async getVersioned(key) {
+    const document = await this.get(key);
+    return {
+      document,
+      version: VersionedMemoryDocuments.etag(document),
+      rev: this.revs.get(this.#name(key)) ?? 0n,
+    };
+  }
+  async head(key) {
+    const document = this.data.get(this.#name(key));
+    if (!document) return undefined;
+    return {
+      version: VersionedMemoryDocuments.etag(document),
+      rev: this.revs.get(this.#name(key)) ?? 0n,
+    };
+  }
+  async putConditional(key, document, condition, rev) {
+    this.conditionalCalls++;
+    await (this.beforeConditional?.(key, condition) ?? Promise.resolve());
+    const name = this.#name(key);
+    const current = this.data.get(name);
+    const passes =
+      'ifAbsent' in condition
+        ? current === undefined
+        : current !== undefined && VersionedMemoryDocuments.etag(current) === condition.ifVersion;
+    if (!passes) return { written: false };
+    this.data.set(name, new StoredDocument(document.content()));
+    this.revs.set(name, rev);
+    return { written: true, version: VersionedMemoryDocuments.etag(document) };
+  }
+  async putRevision(key, document, rev) {
+    await super.put(key, document);
+    this.revs.set(this.#name(key), rev);
+    return { version: VersionedMemoryDocuments.etag(document) };
+  }
 }

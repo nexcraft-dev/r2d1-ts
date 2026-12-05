@@ -112,6 +112,20 @@ See the [Node example](examples/node.ts), [Workers example](examples/workers.ts)
 
 Core exports `DocumentStore`, `IndexStore`, `DocumentCodec<T>`, and their model types for custom integrations. SPI methods return Promises. `DocumentStore.get` rejects with `DocumentNotFoundError` when absent. Collection `get` maps only that failure to `undefined`.
 
+## Concurrency
+
+R2 writes can race. Versioned reads, conditional writes, create-once and single-document repair keep writers from overwriting each other:
+
+```ts
+const read = await orders.getVersioned('order-1'); // { document, version } | undefined
+await orders.put({ ...read!.document, status: 'accepted' }, { ifVersion: read!.version }); // ConflictError | NotFoundError
+await orders.create({ id: 'sub-acme' /* ... */ }); // AlreadyExistsError if the key exists
+await orders.update('order-1', (order) => ({ ...order, status: 'accepted' })); // read, mutate, conditional write, retry
+await orders.reindex('order-1'); // 'REINDEXED' | 'REMOVED' | 'NOOP'
+```
+
+The version is the R2 etag. `create` is one atomic request (`If-None-Match: *`). Add `revisions: true` to `defineSchema` to keep a `_rev` column that rejects stale index writes. The column is off by default. See [Concurrency](docs/concurrency.md) for the rules, the limits and the opt-in live test suite.
+
 ## Java data compatibility
 
 R2 keys use uppercase percent encoding of each UTF-8 collection and ID segment, separated by `/`. There is no file suffix or added envelope. D1 uses the collection name, `document_id TEXT PRIMARY KEY NOT NULL`, required typed columns, and `idx_<collection>_<field>` indexes.
@@ -124,11 +138,11 @@ D1 initialization inspects actual schema. Same-schema initialization shares I/O.
 
 ## Consistency and recovery
 
-PUT and DELETE mutate the authoritative store first, then the index. No transaction spans both stores. An index failure after authoritative success raises `PartialFailureError`, retaining `documentKey` and `cause`. No rollback occurs. GET reflects authoritative existence.
+PUT and DELETE mutate the authoritative store first, then the index. No transaction spans both stores. An index failure after authoritative success raises `PartialFailureError`, retaining `documentKey` (also as `collection` and `id`), `cause`, `step` and, for revisioned writes, `rev`. No rollback occurs. Queue `reindex(id)` from this error to repair one document without a full rebuild. GET reflects authoritative existence.
 
 Hydration preserves index order. Missing documents raise `InconsistentStateError` for the whole page. Stale rows are not skipped.
 
-Pause all application writes to the collection, including other processes, before calling `await users.rebuildIndex()`. Rebuild prepares the first page before clearing rows. It scans 100 keys per page and preserves schema. First-page preparation failure leaves existing rows intact. Later failure can leave an incomplete index. Resolve the cause and rebuild again. Rebuild is not atomic and has no distributed lock.
+Use `await users.reindex(id)` to repair one document. It is safe to run beside normal writes. To repair the whole collection, pause all application writes to the collection, including other processes, before calling `await users.rebuildIndex()`. Rebuild prepares the first page before clearing rows. It scans 100 keys per page and preserves schema. First-page preparation failure leaves existing rows intact. Later failure can leave an incomplete index. Resolve the cause and rebuild again. Rebuild is not atomic and has no distributed lock.
 
 Hydration defaults to 16 concurrent reads per operation. Optional `maxConcurrentOperations` rejects excess operations on that collection instance with `AdmissionRejectedError`. There is no queue, timer, or cross-instance cap. Caller timeouts do not guarantee cancellation of storage requests.
 

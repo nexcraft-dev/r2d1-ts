@@ -37,4 +37,19 @@ export async function check(
     score: 1,
   });
   codec.deserialize(serialized);
+  const doc: User = { id: 'a', rank: 1n, country: 'NZ', active: true, score: 1 };
+  const read = await collection.getVersioned('a');
+  const version: string | undefined = read?.version;
+  const written: { readonly version: string } = await collection.put(doc, { ifVersion: 'v' });
+  const plain: void = await collection.put(doc);
+  const createdVersion: string = (await collection.create(doc)).version;
+  const updated = await collection.update('a', (current) => ({
+    ...current,
+    rank: current.rank + 1n,
+  }));
+  const next: User = updated.document;
+  const outcome: 'REINDEXED' | 'REMOVED' | 'NOOP' = await collection.reindex('a');
+  // @ts-expect-error ifVersion is required for a conditional put.
+  await collection.put(doc, {});
+  void [version, written, plain, createdVersion, next, outcome];
 }

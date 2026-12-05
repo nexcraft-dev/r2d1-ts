@@ -38,7 +38,8 @@
     "test:live": "npm run build && node --test test/live/*.test.mjs",
     "verify:java": "npm run build && node scripts/java-fixtures.mjs",
     "check:package": "node scripts/check-package.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "bench": "npm run build && node bench/orders.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1161.0"

@@ -68,6 +68,8 @@ export interface DocumentStore {
 export interface CollectionMetadata {
   readonly collection: string;
   readonly fields: readonly { readonly name: string; readonly type: IndexType }[];
+  /** True when the index table keeps a `_rev` column and guards upserts by revision. */
+  readonly revisions?: boolean;
 }
 export interface IndexStore {
   initialize(metadata: CollectionMetadata): Promise<void>;
@@ -119,4 +121,57 @@ export function indexValue(type: IndexType, value: unknown): IndexValue {
       break;
   }
   throw new TypeError(`index value must have type ${type}`);
+}
+
+/** Version (R2 etag, opaque) and revision (`r2d1-rev` metadata, 0 when absent) of a stored object. */
+export interface DocumentHead {
+  readonly version: string;
+  readonly rev: bigint;
+}
+export interface VersionedDocument extends DocumentHead {
+  readonly document: StoredDocument;
+}
+export type PutCondition = { readonly ifVersion: string } | { readonly ifAbsent: true };
+export type ConditionalPutResult =
+  { readonly written: true; readonly version: string } | { readonly written: false };
+/** Optional store capability. Both built-in R2 adapters implement it. */
+export interface VersionedDocumentStore extends DocumentStore {
+  /** Rejects with `DocumentNotFoundError` when absent. */
+  getVersioned(key: DocumentKey): Promise<VersionedDocument>;
+  head(key: DocumentKey): Promise<DocumentHead | undefined>;
+  /** Atomic with the write. Resolves `{ written: false }` when the condition fails. */
+  putConditional(
+    key: DocumentKey,
+    document: StoredDocument,
+    condition: PutCondition,
+    rev: bigint,
+  ): Promise<ConditionalPutResult>;
+  /** Unconditional write that stamps `rev`. */
+  putRevision(
+    key: DocumentKey,
+    document: StoredDocument,
+    rev: bigint,
+  ): Promise<{ readonly version: string }>;
+}
+/** Optional index capability. `D1IndexStore` implements it. */
+export interface RevisionedIndexStore extends IndexStore {
+  /** Resolves true when the row was written, false when a newer revision kept the row. */
+  upsertRevision(entry: IndexEntry, rev: bigint): Promise<boolean>;
+  /** Resolves true when a row was removed. */
+  deleteRow(key: DocumentKey): Promise<boolean>;
+}
+export function isVersionedDocumentStore(store: DocumentStore): store is VersionedDocumentStore {
+  const candidate = store as Partial<VersionedDocumentStore>;
+  return (
+    typeof candidate.getVersioned === 'function' &&
+    typeof candidate.head === 'function' &&
+    typeof candidate.putConditional === 'function' &&
+    typeof candidate.putRevision === 'function'
+  );
+}
+export function isRevisionedIndexStore(store: IndexStore): store is RevisionedIndexStore {
+  const candidate = store as Partial<RevisionedIndexStore>;
+  return (
+    typeof candidate.upsertRevision === 'function' && typeof candidate.deleteRow === 'function'
+  );
 }
