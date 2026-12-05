@@ -1,5 +1,5 @@
-export { R2D1, R2D1Collection } from './core/collection.js';
-export type { CollectionOptions } from './core/collection.js';
+export { R2D1, R2D1Collection, ReindexResult } from './core/collection.js';
+export type { CollectionOptions, PutOptions, UpdateOptions } from './core/collection.js';
 export { CollectionSchema, defineSchema } from './core/schema.js';
 export type { SchemaOptions, IndexedFields } from './core/schema.js';
 export { Query } from './core/query.js';
