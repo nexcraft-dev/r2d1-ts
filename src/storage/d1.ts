@@ -1,14 +1,14 @@
 import { StorageOperationError } from '../core/errors.js';
-import { indexValue, key, positive } from '../core/model.js';
+import { indexValue, key, long, positive } from '../core/model.js';
 import type {
   CollectionMetadata,
   DocumentKey,
   IndexEntry,
   IndexQuery,
-  IndexStore,
   IndexValue,
   IndexPage,
   IndexType,
+  RevisionedIndexStore,
 } from '../core/model.js';
 import { identifier, validateMetadata } from '../core/schema.js';
 
@@ -22,6 +22,7 @@ export interface SqlResult {
 export interface D1Transport {
   execute(statement: SqlStatement): Promise<SqlResult>;
 }
+const REVISION_COLUMN = '_rev';
 const quote = (name: string): string => `"${identifier(name)}"`;
 const sqlTypes: Record<IndexType, string> = {
   string: 'TEXT',
@@ -76,6 +77,37 @@ export function compileUpsert(metadata: CollectionMetadata, entry: IndexEntry): 
     : 'DO NOTHING';
   return {
     sql: `INSERT INTO ${quote(metadata.collection)} (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT("document_id") ${conflict}`,
+    params,
+  };
+}
+/** Upsert that applies only when the incoming revision is equal to or newer than the stored one. */
+export function compileRevisionedUpsert(
+  metadata: CollectionMetadata,
+  entry: IndexEntry,
+  rev: bigint,
+): SqlStatement {
+  if (!metadata.revisions) throw new TypeError('collection is not revisioned');
+  if (long(rev) < 0n) throw new RangeError('revision must be non-negative');
+  sameCollection(metadata, entry.documentKey.collection);
+  key(entry.documentKey.collection, entry.documentKey.id);
+  for (const field of Object.keys(entry.values)) fieldType(metadata, field);
+  const table = quote(metadata.collection);
+  const params: (string | number)[] = [entry.documentKey.id];
+  const columns = [
+    '"document_id"',
+    ...metadata.fields.map((f) => quote(f.name)),
+    quote(REVISION_COLUMN),
+  ];
+  const placeholders = [
+    '?1',
+    ...metadata.fields.map((f) => parameter(params, compatible(f.type, entry.values[f.name]!))),
+    parameter(params, { type: 'long', value: rev }),
+  ];
+  const updates = [...metadata.fields.map((f) => f.name), REVISION_COLUMN].map(
+    (name) => `${quote(name)} = excluded.${quote(name)}`,
+  );
+  return {
+    sql: `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT("document_id") DO UPDATE SET ${updates.join(', ')} WHERE excluded.${quote(REVISION_COLUMN)} >= ${table}.${quote(REVISION_COLUMN)} RETURNING "document_id"`,
     params,
   };
 }
@@ -218,6 +250,18 @@ async function initializeSchema(
       integerCell(id, 'pk') <= 0
     )
       throw new StorageOperationError('D1 schema has incompatible document_id');
+    if (metadata.revisions) {
+      const rev = columns.get(REVISION_COLUMN);
+      if (rev || requireAll) {
+        if (
+          !rev ||
+          stringCell(rev, 'type').toUpperCase() !== 'INTEGER' ||
+          integerCell(rev, 'notnull') !== 1 ||
+          integerCell(rev, 'pk') !== 0
+        )
+          throw new StorageOperationError(`D1 schema has incompatible column: ${REVISION_COLUMN}`);
+      }
+    }
     for (const field of metadata.fields) {
       const actual = columns.get(field.name);
       if (!actual && !requireAll) continue;
@@ -235,6 +279,7 @@ async function initializeSchema(
     const definitions = [
       '"document_id" TEXT PRIMARY KEY NOT NULL',
       ...metadata.fields.map((f) => `${quote(f.name)} ${sqlTypes[f.type]} NOT NULL`),
+      ...(metadata.revisions ? [`${quote(REVISION_COLUMN)} INTEGER NOT NULL DEFAULT 0`] : []),
     ];
     await execute(`CREATE TABLE IF NOT EXISTS ${table} (${definitions.join(', ')})`);
     columns = await inspect();
@@ -259,6 +304,13 @@ async function initializeSchema(
         );
       validate(await inspect(), true);
     }
+    if (metadata.revisions && !columns.has(REVISION_COLUMN)) {
+      // A constant default makes this addition safe on a populated table. Legacy rows get revision 0.
+      await execute(
+        `ALTER TABLE ${table} ADD COLUMN ${quote(REVISION_COLUMN)} INTEGER NOT NULL DEFAULT 0`,
+      );
+      validate(await inspect(), true);
+    }
   }
   for (const field of metadata.fields) {
     const name = `idx_${metadata.collection}_${field.name}`;
@@ -274,8 +326,13 @@ async function initializeSchema(
   }
 }
 
+function rowChanged(result: SqlResult): boolean {
+  if (result.rows.length > 1) throw new StorageOperationError('D1 returned too many rows');
+  return result.rows.length === 1;
+}
+
 /** Shared D1 engine. Transports supply only prepared SQL execution. */
-export class D1IndexStore implements IndexStore {
+export class D1IndexStore implements RevisionedIndexStore {
   readonly #registrations = new Map<
     string,
     { metadata: CollectionMetadata; ready: Promise<void> }
@@ -298,6 +355,23 @@ export class D1IndexStore implements IndexStore {
     const statement = compileUpsert(registration.metadata, entry);
     await registration.ready;
     await this.transport.execute(statement);
+  }
+  async upsertRevision(entry: IndexEntry, rev: bigint): Promise<boolean> {
+    const registration = this.registration(entry.documentKey.collection);
+    const statement = compileRevisionedUpsert(registration.metadata, entry, rev);
+    await registration.ready;
+    return rowChanged(await this.transport.execute(statement));
+  }
+  async deleteRow(documentKey: DocumentKey): Promise<boolean> {
+    key(documentKey.collection, documentKey.id);
+    const registration = this.registration(documentKey.collection);
+    await registration.ready;
+    return rowChanged(
+      await this.transport.execute({
+        sql: `DELETE FROM ${quote(documentKey.collection)} WHERE "document_id" = ?1 RETURNING "document_id"`,
+        params: [documentKey.id],
+      }),
+    );
   }
   async query(query: IndexQuery): Promise<IndexPage> {
     const registration = this.registration(query.collection);
