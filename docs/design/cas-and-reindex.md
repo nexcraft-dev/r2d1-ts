@@ -108,12 +108,36 @@ Java must follow this contract to stay compatible with the TypeScript package:
 
 ## 4. Tests
 
-See `test/cas.test.mjs` (fake stores and SQLite), `test/cas-workers.test.mjs` (Miniflare R2 and D1 bindings) and `test/live/cas.test.mjs` (opt-in).
+| File                        | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `test/cas.test.mjs`         | Fake versioned R2 and real SQLite SQL: 50 concurrent conditional puts (1 winner), 50 concurrent counter updates (final 50), 20 concurrent creates (1 winner), index failure injection and `reindex` repair (twice), out-of-order upserts (with the guard and, as a control, without it), `reindex` of a deleted object, a lost write leaves the index untouched, legacy objects and a populated legacy table, `maxAttempts`, `rebuildIndex` keeps revisions. |
+| `test/cas-workers.test.mjs` | The same concurrency cases through the Workers adapters on Miniflare (Workerd) R2 and D1 bindings, 50 and 20 parallel requests. Also checks the `r2d1-rev` metadata, the `_rev` column and the table layout.                                                                                                                                                                                                                                                 |
+| `test/live/cas.test.mjs`    | Opt-in. Node adapters on real R2 (S3 API) and D1 (REST). Workers bindings on real R2 through the fixture Worker and `wrangler dev --remote`.                                                                                                                                                                                                                                                                                                                 |
+
+All 39 tests that existed before this change pass without modification.
+
+The Miniflare tests use an emulated R2. They are evidence of the library logic and of the binding contract, not proof of real R2 atomicity. The live suites are the proof, and they need credentials (`docs/concurrency.md`).
 
 ## 5. Benchmark
 
-See section 7 (added with the benchmark commit).
+Command: `npm run bench` (`bench/orders.mjs`). It seeds 300 order-like documents (about 300 bytes of JSON each) and runs the query `status = accepted AND createdAt >= from AND createdAt < to`, sorted by `createdAt` descending, with cursor paging. 150 documents match. Nothing is optimized. The hydration concurrency is the default 16.
+
+Deviation: the task asks for six indexed fields. The library allows five at most (`src/core/schema.ts:27`, the Java contract). The benchmark uses five: `status`, `createdAt`, `customer`, `total`, `express`. `_rev` is the extra column and does not count.
+
+Environment: Node 24 on macOS, Miniflare 4.20260730.0 (Workerd local), one machine. **Latency is local emulation, not Cloudflare network time.** Only the request counts are independent of the environment.
+
+| Workload  | Pages                 | R2 GET | D1 queries | Subrequests in one invocation | Page latency (p50 / p95 / max) | Whole loop (median) |
+| --------- | --------------------- | ------ | ---------- | ----------------------------- | ------------------------------ | ------------------- |
+| limit 100 | 2 (100 + 50 items)    | 150    | 2          | 152                           | 18 / 26 / 26 ms                | 33 ms               |
+| limit 20  | 8 (7 x 20 + 10 items) | 150    | 8          | 158                           | 4 / 7 / 14 ms                  | 32 ms               |
+
+Notes:
+
+- Each result item costs one R2 GET. A page of 100 costs 100 R2 GETs and one D1 query. There is no batch read.
+- `collection()` runs 16 D1 statements for this schema (`PRAGMA table_info`, index checks and so on), before the first query. It runs on every call. These are not in the table above.
+- Subrequest limits (Cloudflare documentation, checked in this session): Workers Free allows 50 external subrequests and 1,000 subrequests to Cloudflare services (R2, D1) per invocation. Workers Paid allows 10,000 by default. The D1 limits page still lists 50 queries on Free, so the two pages disagree. A page of 100 plus the schema checks is about 117 subrequests. This is under the Free limit for services (1,000) and the Paid limit. It is over 50. A page of 100 on a Free plan is safe only if R2 and D1 count as internal services.
+- Real latency needs real R2 and D1. Run `bench/orders.mjs` with remote bindings to measure it.
 
 ## 6. Opt-in live suite
 
-See `docs/concurrency.md`.
+See `docs/concurrency.md`. It was not run in the session that wrote this document, because no credentials were in the environment.
