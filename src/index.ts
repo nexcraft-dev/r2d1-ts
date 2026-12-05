@@ -24,6 +24,12 @@ export type {
   SortDirection,
   ComparisonOperator,
   Page,
+  DocumentHead,
+  VersionedDocument,
+  PutCondition,
+  ConditionalPutResult,
+  VersionedDocumentStore,
+  RevisionedIndexStore,
 } from './core/model.js';
 export * from './core/errors.js';
 export { encodeCursor, decodeCursor } from './core/cursor.js';

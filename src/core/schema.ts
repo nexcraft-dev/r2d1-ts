@@ -16,6 +16,8 @@ export interface SchemaOptions<T extends object> {
   readonly collection: string;
   readonly id: { [K in keyof T & string]: T[K] extends string ? K : never }[keyof T & string];
   readonly indexes: IndexedFields<T>;
+  /** Keep a `_rev` column in the index and apply upserts only for equal or newer revisions. */
+  readonly revisions?: boolean;
 }
 export function identifier(value: string): string {
   if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value))
@@ -29,7 +31,7 @@ export function validateMetadata(metadata: CollectionMetadata): CollectionMetada
   const fields = metadata.fields
     .map((field) => {
       const name = identifier(field.name);
-      if (name === 'document_id' || seen.has(name))
+      if (name === 'document_id' || name === '_rev' || seen.has(name))
         throw new TypeError('reserved or duplicate indexed field');
       if (!['string', 'long', 'double', 'boolean'].includes(field.type))
         throw new TypeError('unsupported index type');
@@ -37,7 +39,11 @@ export function validateMetadata(metadata: CollectionMetadata): CollectionMetada
       return Object.freeze({ name, type: field.type });
     })
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return Object.freeze({ collection, fields: Object.freeze(fields) });
+  return Object.freeze({
+    collection,
+    fields: Object.freeze(fields),
+    ...(metadata.revisions === true ? { revisions: true } : {}),
+  });
 }
 export class CollectionSchema<T extends object> {
   readonly metadata: CollectionMetadata;
@@ -51,6 +57,7 @@ export class CollectionSchema<T extends object> {
         name,
         type: type as IndexType,
       })),
+      ...(options.revisions === true ? { revisions: true } : {}),
     });
     Object.freeze(this);
   }
