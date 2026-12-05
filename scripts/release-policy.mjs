@@ -16,7 +16,15 @@ export function compare(a, b) {
 }
 
 /** Tags reserve versions. Registry entries are immutable, including entries without Git tags. */
-export function selectRelease({ published, tags, runId, resumeTag = '', untagged = [] }) {
+export function selectRelease({
+  published,
+  tags,
+  runId,
+  resumeTag = '',
+  untagged = [],
+  bump = 'patch',
+}) {
+  assert.ok(['patch', 'minor', 'major'].includes(bump), 'bump must be patch, minor or major');
   const releases = tags.filter((t) => stable(t.version) && compare(t.version, '1.0.0') >= 0);
   const versions = published.filter((v) => stable(v) && compare(v, '1.0.0') >= 0);
   const sameRun = releases.filter((t) => t.runId === runId);
@@ -58,7 +66,13 @@ export function selectRelease({ published, tags, runId, resumeTag = '', untagged
   if (pending.length) return { ...pending[0], mode: 'resume' };
   if (!highest) return { mode: 'new', version: '1.0.0', tag: 'v1.0.0' };
   const [major, minor, patch] = stable(highest);
-  assert.ok(Number.isSafeInteger(patch + 1), 'Patch version overflow');
-  const version = `${major}.${minor}.${patch + 1}`;
+  const next =
+    bump === 'major'
+      ? [major + 1, 0, 0]
+      : bump === 'minor'
+        ? [major, minor + 1, 0]
+        : [major, minor, patch + 1];
+  assert.ok(next.every(Number.isSafeInteger), 'Version overflow');
+  const version = next.join('.');
   return { mode: 'new', version, tag: `v${version}` };
 }
