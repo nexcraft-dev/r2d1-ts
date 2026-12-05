@@ -8,6 +8,15 @@ on:
         required: false
         default: ''
         type: string
+      bump:
+        description: Version part to increase for a new release. Ignored when a release is resumed.
+        required: false
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: read
@@ -42,6 +51,7 @@ jobs:
         id: plan
         env:
           RESUME_TAG: ${{ inputs.resume_tag }}
+          RELEASE_BUMP: ${{ inputs.bump }}
         run: node scripts/release.mjs plan
       - name: Prepare both version files on the selected main source
         run: node scripts/release.mjs stage

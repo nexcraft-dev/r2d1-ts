@@ -147,10 +147,17 @@ async function planRelease() {
     ...inventory(),
     runId: process.env.GITHUB_RUN_ID,
     resumeTag: process.env.RESUME_TAG ?? '',
+    bump: process.env.RELEASE_BUMP || 'patch',
   });
   const sourceSha = selected.mode === 'new' ? main : selected.sha;
   if (selected.mode !== 'new') validateReleaseSource(sourceSha, selected.version);
-  const plan = { ...selected, sourceSha, main, runId: process.env.GITHUB_RUN_ID };
+  const plan = {
+    ...selected,
+    sourceSha,
+    main,
+    runId: process.env.GITHUB_RUN_ID,
+    bump: process.env.RELEASE_BUMP || 'patch',
+  };
   await writeFile(planPath(), JSON.stringify(plan, null, 2) + '\n');
   await output({ version: plan.version, tag: plan.tag, mode: plan.mode });
   console.log(`Selected ${plan.tag}: ${plan.mode}, source ${sourceSha}`);
@@ -195,6 +202,7 @@ async function reserveRelease() {
       published: Object.keys(versions),
       ...inventory(),
       runId: plan.runId,
+      bump: plan.bump,
     });
     assert.equal(
       selection.mode,

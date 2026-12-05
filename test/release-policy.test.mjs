@@ -55,3 +55,13 @@ test('ambiguous pending releases fail instead of silently choosing or overwritin
   assert.throws(() => choose({ tags: [tag('1.0.0', '2'), tag('1.0.1', '2')] }), /same run ID/);
   assert.throws(() => choose({ untagged: [tag('1.0.0'), tag('1.0.1')] }), /Multiple untagged/);
 });
+
+test('bump selects the minor or major part and resets the lower parts', () => {
+  const state = { published: ['1.0.1'], tags: [tag('1.0.1')] };
+  assert.equal(choose({ ...state, bump: 'patch' }).version, '1.0.2');
+  assert.equal(choose({ ...state, bump: 'minor' }).version, '1.1.0');
+  assert.equal(choose({ published: ['1.2.3'], bump: 'minor' }).version, '1.3.0');
+  assert.equal(choose({ published: ['1.2.3'], bump: 'major' }).version, '2.0.0');
+  assert.equal(choose({ bump: 'minor' }).version, '1.0.0');
+  assert.throws(() => choose({ published: ['1.0.0'], bump: 'big' }), /bump must be/);
+});
